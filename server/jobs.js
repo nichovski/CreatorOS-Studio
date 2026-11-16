@@ -567,6 +567,9 @@ export async function recoverQueue() {
  *  progress via /api/jobs/:id. */
 /** Source of a restoration, for before/after: studio paths only. */
 const origineValide = u => (typeof u === 'string' && /^\/(api\/uploads|media)\/[\w.%-]+$/.test(u) ? u : undefined)
+/** Default job id: the time in ms, bumped by 1 when several jobs are queued in the same ms. */
+let dernierId = 0
+const idSuivant = () => (dernierId = Math.max(Date.now(), dernierId + 1))
 export function enqueue(job) {
   if (job.mode === 'photo' && Array.isArray(job.references) && job.references.length) job = { ...job, photoEngine: 'klein', workflowFile: undefined }   // only the Klein recipe accepts references
   /* Submission idempotency: if the client's key ALREADY produced a job, return
@@ -580,7 +583,7 @@ export function enqueue(job) {
     const seen = store.jobsByRequestId(requestId)
     if (seen.length) return { id: seen[0].id, duplicate: true, queued: queue.length }
   }
-  const id = String(job.id ?? Date.now())
+  const id = String(job.id ?? idSuivant())
   const seed = job.seed?.mode === 'lock' && Number.isFinite(job.seed?.value)
     ? Number(job.seed.value)
     : Math.floor(Math.random() * 0xffffffffffff)
