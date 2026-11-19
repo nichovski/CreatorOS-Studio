@@ -4353,11 +4353,12 @@ async function grapheMix(job, motion, applied, skipped) {
 
 /* Reference images: each goes through the latent and is added to the conditioning
    (chained ReferenceLatent), FLUX.2 style. */
-/* References on Klein: a character without a Klein LoRA does not keep their face there. Their profile
-   photo then becomes the first reference, and the prompt refers to it. */
+/* References on Klein: the profile photo becomes the first reference, and the prompt refers to it.
+   Without a Klein LoRA it is the only thing that keeps the face; with one, it keeps the details the
+   LoRA misses (teeth, small marks). */
 function visageDuPersonnage(job, g, applied) {
   const p = persona(job.personaId)
-  if (!p || p.lorasKlein?.length || job.personaId === SANS_PERSONNAGE) return []
+  if (!p || job.personaId === SANS_PERSONNAGE) return []
   const id = String(job.personaId ?? '').replace(/[^a-z0-9_]/g, '')
   const photo = ['.png', '.jpg', '.webp'].map(e => path.join(CONFIG.mediaDir, '.persona', id, `avatar${e}`)).find(f => fs.existsSync(f))
   if (!photo) { applied.push(`pas de photo de profil pour ${p.name || id} : le visage n'est pas tenu sur Klein`); return [] }
@@ -4365,7 +4366,7 @@ function visageDuPersonnage(job, g, applied) {
   fs.copyFileSync(photo, path.join(CONFIG.comfyInput, nom))
   let n = g[Object.values(g).find(x => x.class_type === 'KSampler')?.inputs.positive?.[0]]
   while (n && n.class_type !== 'CLIPTextEncode') n = g[Object.values(n.inputs).find(v => Array.isArray(v))?.[0]]
-  if (n) n.inputs.text = `The woman in the first reference image is ${p.name?.replace(/\s*\(.*\)\s*/g, '') || 'the main character'}: keep her face exactly. ${n.inputs.text}`
+  if (n) n.inputs.text = `The person in the first reference image is ${p.name?.replace(/\s*\(.*\)\s*/g, '') || 'the main character'}: keep the same face and teeth exactly. ${n.inputs.text}`
   applied.push(`photo de profil de ${p.name || id} en première référence (visage)`)
   return [nom]
 }
@@ -4628,6 +4629,26 @@ async function runJob(job, isRetry = false, connRetried = false) {
         while (n && n.class_type !== 'CLIPTextEncode') n = workflow[Object.values(n.inputs).find(v => Array.isArray(v))?.[0]]
         if (n) n.inputs.text = `The person in the first reference image is the subject: keep their face, hair, skin tone and body exactly. ${n.inputs.text}`
         applied.push('sans personnage : le visage de la photo d’origine est tenu par la première référence')
+      }
+    }
+    /* Klein with the character LoRA: same face redraw as FLUX 3 above, but with the sampler's own
+       conditioning (references included) so the redrawn face keeps the profile photo's details.
+       4 steps like the Klein recipe. CREATOROS_KLEIN_VISAGE=0 disables it. */
+    if (kleinSansLora && job.personaId && job.personaId !== SANS_PERSONNAGE && lorasPhoto(persona(job.personaId), 'klein').length > 0
+        && process.env.CREATOROS_KLEIN_VISAGE !== '0') {
+      const k = Object.values(workflow).find(n => n.class_type === 'KSampler')
+      const save = Object.values(workflow).find(n => n.class_type === 'SaveImage')
+      const clip = Object.entries(workflow).find(([, n]) => n.class_type === 'CLIPLoader')
+      const vae = Object.entries(workflow).find(([, n]) => n.class_type === 'VAELoader')
+      if (k && save && clip && vae) {
+        workflow.visage_det = { class_type: 'UltralyticsDetectorProvider', inputs: { model_name: 'bbox/face_yolov8m.pt' } }
+        workflow.visage = { class_type: 'FaceDetailer', inputs: { image: save.inputs.images, model: k.inputs.model, clip: [clip[0], 0], vae: [vae[0], 0],
+          guide_size: 768, guide_size_for: true, max_size: 1024, seed: k.inputs.seed, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple',
+          positive: k.inputs.positive, negative: k.inputs.negative, denoise: 0.45, feather: 5, noise_mask: true, force_inpaint: true,
+          bbox_threshold: 0.5, bbox_dilation: 10, bbox_crop_factor: 3, sam_detection_hint: 'none', sam_dilation: 0, sam_threshold: 0.93,
+          sam_bbox_expansion: 0, sam_mask_hint_threshold: 0.7, sam_mask_hint_use_negative: 'False', drop_size: 10, bbox_detector: ['visage_det', 0], wildcard: '', cycle: 1 } }
+        save.inputs.images = ['visage', 0]
+        applied.push('Klein : visage redessiné avec la LoRA et les références du personnage (FaceDetailer, denoise 0,45)')
       }
     }
     if (speech?.note) applied.unshift(speech.note)
