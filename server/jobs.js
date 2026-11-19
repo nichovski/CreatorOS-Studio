@@ -4633,7 +4633,9 @@ async function runJob(job, isRetry = false, connRetried = false) {
     }
     /* Klein with the character LoRA: same face redraw as FLUX 3 above, but with the sampler's own
        conditioning (references included) so the redrawn face keeps the profile photo's details.
-       4 steps like the Klein recipe. CREATOROS_KLEIN_VISAGE=0 disables it. */
+       4 steps like the Klein recipe. Only small faces (wide shots): on close-ups the redraw adds
+       wrinkles and the sampler already draws the details. The range filter measures the crop
+       region (face x crop_factor 3), so 700 px = a face under ~230 px. CREATOROS_KLEIN_VISAGE=0 disables it. */
     if (kleinSansLora && job.personaId && job.personaId !== SANS_PERSONNAGE && lorasPhoto(persona(job.personaId), 'klein').length > 0
         && process.env.CREATOROS_KLEIN_VISAGE !== '0') {
       const k = Object.values(workflow).find(n => n.class_type === 'KSampler')
@@ -4642,13 +4644,14 @@ async function runJob(job, isRetry = false, connRetried = false) {
       const vae = Object.entries(workflow).find(([, n]) => n.class_type === 'VAELoader')
       if (k && save && clip && vae) {
         workflow.visage_det = { class_type: 'UltralyticsDetectorProvider', inputs: { model_name: 'bbox/face_yolov8m.pt' } }
-        workflow.visage = { class_type: 'FaceDetailer', inputs: { image: save.inputs.images, model: k.inputs.model, clip: [clip[0], 0], vae: [vae[0], 0],
+        workflow.visage_segs = { class_type: 'BboxDetectorSEGS', inputs: { bbox_detector: ['visage_det', 0], image: save.inputs.images,
+          threshold: 0.5, dilation: 10, crop_factor: 3, drop_size: 10, labels: 'all' } }
+        workflow.visage_petits = { class_type: 'ImpactSEGSRangeFilter', inputs: { segs: ['visage_segs', 0], target: 'height', mode: true, min_value: 0, max_value: 700 } }
+        workflow.visage = { class_type: 'DetailerForEach', inputs: { image: save.inputs.images, segs: ['visage_petits', 0], model: k.inputs.model, clip: [clip[0], 0], vae: [vae[0], 0],
           guide_size: 768, guide_size_for: true, max_size: 1024, seed: k.inputs.seed, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple',
-          positive: k.inputs.positive, negative: k.inputs.negative, denoise: 0.45, feather: 5, noise_mask: true, force_inpaint: true,
-          bbox_threshold: 0.5, bbox_dilation: 10, bbox_crop_factor: 3, sam_detection_hint: 'none', sam_dilation: 0, sam_threshold: 0.93,
-          sam_bbox_expansion: 0, sam_mask_hint_threshold: 0.7, sam_mask_hint_use_negative: 'False', drop_size: 10, bbox_detector: ['visage_det', 0], wildcard: '', cycle: 1 } }
+          positive: k.inputs.positive, negative: k.inputs.negative, denoise: 0.45, feather: 5, noise_mask: true, force_inpaint: true, wildcard: '', cycle: 1 } }
         save.inputs.images = ['visage', 0]
-        applied.push('Klein : visage redessiné avec la LoRA et les références du personnage (FaceDetailer, denoise 0,45)')
+        applied.push('Klein : petits visages (plans larges) redessinés avec la LoRA et les références du personnage (denoise 0,45)')
       }
     }
     if (speech?.note) applied.unshift(speech.note)
