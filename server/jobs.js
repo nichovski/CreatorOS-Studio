@@ -4635,23 +4635,25 @@ async function runJob(job, isRetry = false, connRetried = false) {
        conditioning (references included) so the redrawn face keeps the profile photo's details.
        4 steps like the Klein recipe. Only small faces (wide shots): on close-ups the redraw adds
        wrinkles and the sampler already draws the details. The range filter measures the crop
-       region (face x crop_factor 3), so 700 px = a face under ~230 px. CREATOROS_KLEIN_VISAGE=0 disables it. */
+       region (face x crop_factor 3), so 700 px = a face under ~230 px. A persona with visageKleinTous gets every face redrawn.
+       CREATOROS_KLEIN_VISAGE=0 disables it. */
     if (kleinSansLora && job.personaId && job.personaId !== SANS_PERSONNAGE && lorasPhoto(persona(job.personaId), 'klein').length > 0
         && process.env.CREATOROS_KLEIN_VISAGE !== '0') {
       const k = Object.values(workflow).find(n => n.class_type === 'KSampler')
       const save = Object.values(workflow).find(n => n.class_type === 'SaveImage')
       const clip = Object.entries(workflow).find(([, n]) => n.class_type === 'CLIPLoader')
       const vae = Object.entries(workflow).find(([, n]) => n.class_type === 'VAELoader')
+      const tous = persona(job.personaId).visageKleinTous
       if (k && save && clip && vae) {
         workflow.visage_det = { class_type: 'UltralyticsDetectorProvider', inputs: { model_name: 'bbox/face_yolov8m.pt' } }
         workflow.visage_segs = { class_type: 'BboxDetectorSEGS', inputs: { bbox_detector: ['visage_det', 0], image: save.inputs.images,
           threshold: 0.5, dilation: 10, crop_factor: 3, drop_size: 10, labels: 'all' } }
-        workflow.visage_petits = { class_type: 'ImpactSEGSRangeFilter', inputs: { segs: ['visage_segs', 0], target: 'height', mode: true, min_value: 0, max_value: 700 } }
+        workflow.visage_petits = { class_type: 'ImpactSEGSRangeFilter', inputs: { segs: ['visage_segs', 0], target: 'height', mode: true, min_value: 0, max_value: tous ? 1e6 : 700 } }
         workflow.visage = { class_type: 'DetailerForEach', inputs: { image: save.inputs.images, segs: ['visage_petits', 0], model: k.inputs.model, clip: [clip[0], 0], vae: [vae[0], 0],
           guide_size: 768, guide_size_for: true, max_size: 1024, seed: k.inputs.seed, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple',
           positive: k.inputs.positive, negative: k.inputs.negative, denoise: 0.45, feather: 5, noise_mask: true, force_inpaint: true, wildcard: '', cycle: 1 } }
         save.inputs.images = ['visage', 0]
-        applied.push('Klein : petits visages (plans larges) redessinés avec la LoRA et les références du personnage (denoise 0,45)')
+        applied.push(`Klein : ${tous ? 'tous les visages' : 'petits visages (plans larges)'} redessinés avec la LoRA et les références du personnage (denoise 0,45)`)
       }
     }
     if (speech?.note) applied.unshift(speech.note)

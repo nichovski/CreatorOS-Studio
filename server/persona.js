@@ -104,6 +104,8 @@ function normaliser(f, actif) {
     lorasKlein: lorasDe(f?.lorasKlein),
     /* Identity LoRAs for the FLUX 3 Image Klein recipe (trained on Klein Base with ai-toolkit, arch flux3) */
     lorasFlux3: lorasDe(f?.lorasFlux3),
+    /* Klein face redraw on every face, close-ups too (default: small faces only). Some characters only look like themselves after it. */
+    visageKleinTous: f?.visageKleinTous === true,
     videoLoras: lorasDe(f?.videoLoras),
     credit: creditDe(f?.credit),
     garderobe: garderobeDe(f?.garderobe),
@@ -242,6 +244,7 @@ export function enregistrer(corps, id) {
     loras: has('loras') ? forces(corps.loras) : forces(a.loras),
     lorasKlein: has('lorasKlein') ? forces(corps.lorasKlein) : forces(a.lorasKlein),
     lorasFlux3: has('lorasFlux3') ? forces(corps.lorasFlux3) : forces(a.lorasFlux3 ?? []),
+    visageKleinTous: has('visageKleinTous') ? corps.visageKleinTous === true : a.visageKleinTous === true,
     videoLoras: has('videoLoras') ? forces(corps.videoLoras) : forces(a.videoLoras),
     /* Locked credit: once set, it does not change (a LoRA's provenance is
        fixed). A character without credit can receive one, once. */
