@@ -36,7 +36,7 @@ export function ParoleView({ goVideo }: { goVideo: () => void }) {
   const [replique, setReplique] = useState('')
   // voice for the line: "ltx" (LTX generates the voice, single render) or a studio, character or cloned voice
   const [voixPhrase, setVoixPhrase] = useState<string>(() => (edition && useAppStore.getState().personaVoix ? 'perso' : 'ltx'))
-  // engine that syncs the lips to a given voice: LTX talking-head, or MiniMax H3 when installed (never on the demo)
+  // engine that syncs the lips to a given voice: InfiniteTalk, or MiniMax H3 when installed (never on the demo)
   const [moteur, setMoteur] = useState<'ltx' | 'h3'>('ltx')
   const moteurEffectif = s.h3?.disponible ? moteur : 'ltx'
   const lancerAvecVoix = async () => {
@@ -170,7 +170,7 @@ export function ParoleView({ goVideo }: { goVideo: () => void }) {
             </div>
             <span style={{ fontSize: 12, color: 'var(--faint)' }}>{voixPhrase === 'ltx'
               ? t('LTX-2.5 fait la voix et le mouvement des lèvres en un seul rendu, 4 à 8 s selon la longueur de la phrase.')
-              : t('La phrase est dite par cette voix, puis LTX cale les lèvres dessus : le personnage garde la même voix dans le reel et l’avatar.')}</span>
+              : t('La phrase est dite par cette voix, puis InfiniteTalk cale les lèvres dessus : le personnage garde la même voix dans le reel et l’avatar.')}</span>
           </>}
           {source === 'voix' && <div className="flex items-center gap-2 flex-wrap">
             {!edition && <span style={{ fontSize: 12, color: 'var(--muted)' }}>{t('Sur la démo publique, la voix ne peut pas être envoyée : l’avatar parlant est réservé au propriétaire.')}</span>}
@@ -185,12 +185,12 @@ export function ParoleView({ goVideo }: { goVideo: () => void }) {
           {s.h3?.disponible && (source === 'voix' || voixPhrase !== 'ltx') && <div className="flex items-center gap-2 flex-wrap" style={{ fontSize: 12 }}>
             <span>{t('Lèvres calées par')}</span>
             <span className="wtabs">
-              <button className={`wtab ${moteur === 'ltx' ? 'on' : ''}`} onClick={() => setMoteur('ltx')}>LTX-2.5</button>
+              <button className={`wtab ${moteur === 'ltx' ? 'on' : ''}`} onClick={() => setMoteur('ltx')}>InfiniteTalk</button>
               <button className={`wtab ${moteur === 'h3' ? 'on' : ''}`} onClick={() => setMoteur('h3')}>MiniMax H3</button>
             </span>
             <span style={{ color: 'var(--faint)' }}>{moteur === 'h3'
               ? t('H3 : 768×1344, 12 s de voix au plus, environ 1 min 20 pour 7 s.')
-              : t('LTX : jusqu’à 20 s de voix, 1088×1920, environ 1 min pour 7 s.')}</span>
+              : t('InfiniteTalk : jusqu’à 20 s de voix, 480×832, environ 3 min par seconde de voix.')}</span>
           </div>}
           <input value={texte} onChange={e => setTexte(e.target.value)} maxLength={400} placeholder={t('Optionnel : son attitude pendant qu’elle parle (en anglais, ex. « smiling, enthusiastic, holding a coffee cup »)')}
             className="champ" style={{ fontSize: 12.5 }} />
