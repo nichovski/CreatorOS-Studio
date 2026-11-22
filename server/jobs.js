@@ -1782,11 +1782,11 @@ async function runInpaintVideo(job, t0) {
 
 /* ---------- talking avatar ----------
    A photo + a voice audio -> the character says the text, lip-synced.
-   LTX-2.5 audio-to-video with the talking-head LoRA (elix3r, OpenRAIL): the voice
-   is encoded into the audio latent and frozen (noise mask 0), the video is
-   generated around it in two passes (half resolution, then x2 latent upscale),
-   distilled sigmas, cfg 1. Bench of 11/11: 80 s instead of 179 s with InfiniteTalk,
-   lips in sync.
+   InfiniteTalk (Wan 2.1 i2v 480p + lightx2v, Apache-2.0) from the photo, in chunks of
+   81 frames at 25 fps: each next chunk continues from all frames so far (previous_frames,
+   the audio offset follows). One ComfyUI prompt per chunk, frames kept as PNG in between:
+   all chunks in one graph swapped and was OOM-killed here. ~3 min per second of voice on
+   this box; LTX talking-head (the upstream engine) had visibly wrong lips and lost the face.
    Second engine when MiniMax H3 is installed (never on the public demo): the H3
    recipe of the studio + MiniMaxH3AddGuide(audio), the voice guides the lips and
    is decoded back as the clip's sound. Bench of 11/11: 60 s for 7.3 s of voice
@@ -1806,11 +1806,11 @@ export function enqueueParole({ image, audio, texte, parentAssetId, personaId, m
   const id = `parole-${Date.now().toString(36)}`
   const row = {
     id, createdAt: Date.now(), status: 'queued', personaId: personaId ?? persona().id, register: 'sfw',
-    mode: 'video', purpose: 'creative', recipeId: h3 ? 'parole-h3@v1' : 'parole@v2', workflowFile: null,
-    seed: Math.floor(Math.random() * 0xffffffffffff), op: 'parole', videoEngine: h3 ? 'minimax' : 'ltx',
+    mode: 'video', purpose: 'creative', recipeId: h3 ? 'parole-h3@v1' : 'parole@v3', workflowFile: null,
+    seed: Math.floor(Math.random() * 0xffffffffffff), op: 'parole', videoEngine: h3 ? 'minimax' : 'infinitetalk',
     sourceImage: image, paroleAudio: audio, paroleDuree: duree, parentAssetId: parentAssetId ?? null,
     userPrompt: t || null, userDirectives: null, composedPositive: t || null, composedNegative: null,
-    selections: null, loras: [], videoLoras: [], estimatedMs: Math.round(h3 ? 20_000 + duree * 8_500 : 35_000 + duree * 6_000),
+    selections: null, loras: [], videoLoras: [], estimatedMs: Math.round(h3 ? 20_000 + duree * 8_500 : 120_000 + duree * 190_000),
   }
   store.createJob(row)
   retenirCle(row.id)
@@ -1819,50 +1819,53 @@ export function enqueueParole({ image, audio, texte, parentAssetId, personaId, m
   return { id, duree }
 }
 
-const PAROLE_SIGMAS = '1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0'
-const PAROLE_SIGMAS_2 = '0.909375, 0.725, 0.421875, 0.0'
-export function grapheParole(job, w, h) {
-  const texte = `She is talking to the camera with natural facial expressions and small head movements, her lips moving in sync with her words. ${job.composedPositive ?? ''}`.trim()
-  const seed = Number(job.seed) || 42
-  const images = Math.ceil(job.paroleDuree * 24 / 8) * 8 + 1
-  const passe = (k, latent, sigmas) => ({
-    [`g${k}`]: { class_type: 'CFGGuider', inputs: { model: ['lora', 0], positive: ['cond', 0], negative: ['cond', 1], cfg: 1 } },
-    [`smp${k}`]: { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler_ancestral' } },
-    [`sig${k}`]: { class_type: 'ManualSigmas', inputs: { sigmas } },
-    [`n${k}`]: { class_type: 'RandomNoise', inputs: { noise_seed: seed + k - 1 } },
-    [`k${k}`]: { class_type: 'SamplerCustomAdvanced', inputs: { noise: [`n${k}`, 0], guider: [`g${k}`, 0], sampler: [`smp${k}`, 0], sigmas: [`sig${k}`, 0], latent_image: latent } },
-    [`sep${k}`]: { class_type: 'LTXVSeparateAVLatent', inputs: { av_latent: [`k${k}`, 0] } },
-  })
-  return {
-    unet: { class_type: 'UNETLoader', inputs: { unet_name: 'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors', weight_dtype: 'default' } },
-    vae: { class_type: 'VAELoader', inputs: { vae_name: 'ltx-2.5-video-vae-bf16.safetensors' } },
-    avae: { class_type: 'VAELoader', inputs: { vae_name: 'ltx-2.5-audio-vae-bf16.safetensors' } },
-    clip: { class_type: 'CLIPLoader', inputs: { clip_name: 'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors', type: 'ltxv', device: 'default' } },
-    upm: { class_type: 'LatentUpscaleModelLoader', inputs: { model_name: 'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors' } },
-    lora: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['unet', 0], lora_name: 'ltx/LTX-2.3-22b-AV-LoRA-talking-head-v1.safetensors', strength_model: 1 } },
-    img: { class_type: 'LoadImage', inputs: { image: job.sourceImage } },
+const PAROLE_BLOC = 81, PAROLE_RECOUVRE = 9
+const paroleBlocs = duree => 1 + Math.ceil(Math.max(0, Math.ceil(duree * 25) - PAROLE_BLOC) / (PAROLE_BLOC - PAROLE_RECOUVRE))
+const paroleDossier = job => path.join(CONFIG.comfyOutput, 'creatoros-tmp', job.id)
+/** Chunk k (1..blocs) of the InfiniteTalk talking avatar. Chunks before the last save their new frames as PNG
+    in paroleDossier(job); the next one loads them all as previous_frames. The last one adds the voice and saves the clip. */
+export function grapheParole(job, w, h, k = 1) {
+  const dernier = k === paroleBlocs(job.paroleDuree)
+  const g = {
+    unet: { class_type: 'UNETLoader', inputs: { unet_name: 'wan2.1_i2v_480p_14B_fp8_scaled.safetensors', weight_dtype: 'default' } },
+    lx: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['unet', 0], lora_name: 'lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors', strength_model: 1 } },
+    clip: { class_type: 'CLIPLoader', inputs: { clip_name: 'umt5_xxl_fp16.safetensors', type: 'wan', device: 'default' } },
+    pos: { class_type: 'CLIPTextEncode', inputs: { clip: ['clip', 0], text: `a person talking to the camera with natural facial expressions and small head movements, lips perfectly synchronised with the speech, same face, same scene, same light. ${job.composedPositive ?? ''}`.trim() } },
+    neg: { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['pos', 0] } },
+    vae: { class_type: 'VAELoader', inputs: { vae_name: 'wan_2.1_vae.safetensors' } },
+    patch: { class_type: 'ModelPatchLoader', inputs: { name: 'wan2.1_infiniteTalk_single_fp16.safetensors' } },
+    aenc: { class_type: 'AudioEncoderLoader', inputs: { audio_encoder_name: 'wav2vec2-chinese-base_fp16.safetensors' } },
     aud: { class_type: 'LoadAudio', inputs: { audio: job.paroleAudio } },
-    trim: { class_type: 'TrimAudioDuration', inputs: { audio: ['aud', 0], start_index: 0, duration: Math.round(job.paroleDuree * 1000) / 1000 } },
-    aenc: { class_type: 'LTXVAudioVAEEncode', inputs: { audio: ['trim', 0], audio_vae: ['avae', 0] } },
-    m0: { class_type: 'SolidMask', inputs: { value: 0, width: 1024, height: 1024 } },
-    afz: { class_type: 'SetLatentNoiseMask', inputs: { samples: ['aenc', 0], mask: ['m0', 0] } },
-    rs: { class_type: 'ResizeImageMaskNode', inputs: { input: ['img', 0], resize_type: 'scale longer dimension', scale_method: 'lanczos', 'resize_type.longer_size': 1536 } },
-    pre: { class_type: 'LTXVPreprocess', inputs: { image: ['rs', 0], img_compression: 18 } },
-    pos: { class_type: 'CLIPTextEncode', inputs: { clip: ['clip', 0], text: texte } },
-    neg: { class_type: 'CLIPTextEncode', inputs: { clip: ['clip', 0], text: 'blurry, distorted face, warped mouth' } },
-    cond: { class_type: 'LTXVConditioning', inputs: { positive: ['pos', 0], negative: ['neg', 0], frame_rate: 24 } },
-    lat: { class_type: 'EmptyLTXVLatentVideo', inputs: { width: w, height: h, length: images, batch_size: 1 } },
-    i2v1: { class_type: 'LTXVImgToVideoInplace', inputs: { vae: ['vae', 0], image: ['pre', 0], latent: ['lat', 0], strength: 0.7, bypass: false } },
-    av1: { class_type: 'LTXVConcatAVLatent', inputs: { video_latent: ['i2v1', 0], audio_latent: ['afz', 0] } },
-    ...passe(1, ['av1', 0], PAROLE_SIGMAS),
-    up: { class_type: 'LTXVLatentUpsampler', inputs: { samples: ['sep1', 0], upscale_model: ['upm', 0], vae: ['vae', 0] } },
-    i2v2: { class_type: 'LTXVImgToVideoInplace', inputs: { vae: ['vae', 0], image: ['rs', 0], latent: ['up', 0], strength: 1, bypass: false } },
-    av2: { class_type: 'LTXVConcatAVLatent', inputs: { video_latent: ['i2v2', 0], audio_latent: ['afz', 0] } },
-    ...passe(2, ['av2', 0], PAROLE_SIGMAS_2),
-    dec: { class_type: 'VAEDecodeTiled', inputs: { samples: ['sep2', 0], vae: ['vae', 0], tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 } },
-    vid: { class_type: 'CreateVideo', inputs: { images: ['dec', 0], fps: 24, audio: ['trim', 0] } },
-    save: { class_type: 'SaveVideo', inputs: { video: ['vid', 0], filename_prefix: `creatoros/${job.id}/parole`, format: 'auto', codec: 'auto' } },
+    aout: { class_type: 'AudioEncoderEncode', inputs: { audio_encoder: ['aenc', 0], audio: ['aud', 0] } },
+    img: { class_type: 'LoadImage', inputs: { image: job.sourceImage } },
+    cv: { class_type: 'CLIPVisionLoader', inputs: { clip_name: 'clip_vision_h.safetensors' } },
+    cve: { class_type: 'CLIPVisionEncode', inputs: { clip_vision: ['cv', 0], image: ['img', 0], crop: 'none' } },
+    smp: { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler' } },
   }
+  if (k > 1) g.prec = { class_type: 'VHS_LoadImagesPath', inputs: { directory: paroleDossier(job) } }
+  g.it = { class_type: 'WanInfiniteTalkToVideo', inputs: {
+    mode: 'single_speaker', model: ['lx', 0], model_patch: ['patch', 0], positive: ['pos', 0], negative: ['neg', 0], vae: ['vae', 0],
+    width: w, height: h, length: PAROLE_BLOC, audio_encoder_output_1: ['aout', 0], motion_frame_count: PAROLE_RECOUVRE, audio_scale: 1,
+    clip_vision_output: ['cve', 0], start_image: ['img', 0], ...(k > 1 ? { previous_frames: ['prec', 0] } : {}) } }
+  g.sch = { class_type: 'BasicScheduler', inputs: { model: ['it', 0], scheduler: 'normal', steps: 6, denoise: 1 } }
+  g.gd = { class_type: 'CFGGuider', inputs: { model: ['it', 0], positive: ['it', 1], negative: ['it', 2], cfg: 1 } }
+  g.nz = { class_type: 'RandomNoise', inputs: { noise_seed: (Number(job.seed) || 42) + k } }
+  g.sa = { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['nz', 0], guider: ['gd', 0], sampler: ['smp', 0], sigmas: ['sch', 0], latent_image: ['it', 3] } }
+  g.dec = { class_type: 'VAEDecode', inputs: { samples: ['sa', 0], vae: ['vae', 0] } }
+  // the first PAROLE_RECOUVRE frames of a next chunk repeat the end of the previous one
+  let neuves = ['dec', 0]
+  if (k > 1) { g.trim = { class_type: 'ImageFromBatch', inputs: { image: ['dec', 0], batch_index: PAROLE_RECOUVRE, length: 4096 } }; neuves = ['trim', 0] }
+  if (!dernier) {
+    g.png = { class_type: 'SaveImage', inputs: { images: neuves, filename_prefix: `creatoros-tmp/${job.id}/b${String(k).padStart(2, '0')}` } }
+    return g
+  }
+  let tout = neuves
+  if (k > 1) { g.acc = { class_type: 'ImageBatch', inputs: { image1: ['prec', 0], image2: neuves } }; tout = ['acc', 0] }
+  // the last chunk is whole: cut the clip to the length of the voice
+  g.coupe = { class_type: 'ImageFromBatch', inputs: { image: tout, batch_index: 0, length: Math.max(1, Math.ceil(job.paroleDuree * 25)) } }
+  g.vid = { class_type: 'CreateVideo', inputs: { images: ['coupe', 0], fps: 25, audio: ['aud', 0] } }
+  g.save = { class_type: 'SaveVideo', inputs: { video: ['vid', 0], filename_prefix: `creatoros/${job.id}/parole`, format: 'auto', codec: 'auto' } }
+  return g
 }
 
 /* H3 variant: the studio's H3 recipe (PDMD 4 steps, Kitchen attention, int8 VAE)
@@ -1891,24 +1894,30 @@ export function grapheParoleH3(job, w, h) {
 
 async function runParole(job, t0) {
   if (job.videoEngine === 'minimax') return runParoleH3(job, t0)
-  // first pass at half size (x2 latent upscale after): portrait, landscape or square depending on the photo
-  let w = 544, h = 960
+  // 480p, InfiniteTalk's training size: portrait, landscape or square depending on the photo
+  let w = 480, h = 832
   try {
     const d = videoSize(path.join(CONFIG.comfyInput, job.sourceImage))
     if (d.width && d.height) {
-      if (d.width > d.height * 1.15) { w = 960; h = 544 } else if (d.width * 1.15 >= d.height) { w = 704; h = 704 }
+      if (d.width > d.height * 1.15) { w = 832; h = 480 } else if (d.width * 1.15 >= d.height) { w = 640; h = 640 }
     }
   } catch { /* portrait by default */ }
-  const g = grapheParole(job, w, h)
-  const promptId = await comfy.submitPrompt(g, CLIENT_ID)
-  current = { jobId: job.id, promptId }
-  store.markStarted(job.id, promptId)
-  console.log(`[job ${job.id}] AVATAR PARLANT LTX talking-head, ${job.paroleDuree.toFixed(1)} s d'audio, ${w * 2}×${h * 2} prompt_id=${promptId}`)
-  const history = await comfy.waitForPrompt(promptId, { onPhase: p => store.setStatus(job.id, p === 'queued' ? 'queued-comfy' : p) })
+  const blocs = paroleBlocs(job.paroleDuree)
+  fs.rmSync(paroleDossier(job), { recursive: true, force: true })
+  let g, promptId, history
+  for (let k = 1; k <= blocs; k++) {
+    g = grapheParole(job, w, h, k)
+    promptId = await comfy.submitPrompt(g, CLIENT_ID)
+    current = { jobId: job.id, promptId }
+    if (k === 1) store.markStarted(job.id, promptId)
+    console.log(`[job ${job.id}] AVATAR PARLANT InfiniteTalk bloc ${k}/${blocs}, ${job.paroleDuree.toFixed(1)} s d'audio, ${w}×${h} prompt_id=${promptId}`)
+    history = await comfy.waitForPrompt(promptId, { onPhase: p => store.setStatus(job.id, p === 'queued' ? 'queued-comfy' : p) })
+  }
   const n = await harvestJob(job, promptId, history, {
-    applied: [`avatar parlant : LTX-2.5 audio vers vidéo + LoRA talking-head, deux passes, ${w * 2}×${h * 2}, audio « ${job.paroleAudio} » (${job.paroleDuree.toFixed(1)} s)`],
+    applied: [`avatar parlant : InfiniteTalk (Wan 2.1 I2V 480p), ${blocs} bloc(s) de ${PAROLE_BLOC} images, un prompt par bloc, ${w}×${h}, audio « ${job.paroleAudio} » (${job.paroleDuree.toFixed(1)} s)`],
     skipped: [], finalWorkflow: g,
   })
+  fs.rmSync(paroleDossier(job), { recursive: true, force: true })
   store.markFinished(job.id, Date.now() - t0)
   return n
 }
