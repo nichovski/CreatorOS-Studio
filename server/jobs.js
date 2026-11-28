@@ -3879,6 +3879,36 @@ async function fluidifier(file, jobId) {
   }
 }
 
+/* LatentSync 1.6 lip pass, installed outside ComfyUI in ~/LatentSync (own venv).
+   ROCm gfx1151: without AOTRITON experimental, attention falls back to math and runs
+   out of memory; without MIOPEN_FIND_MODE=FAST each new conv shape is tuned for ~8 min. */
+const LATENTSYNC_DIR = path.join(os.homedir(), 'LatentSync')
+async function levres(file, job) {
+  const py = path.join(LATENTSYNC_DIR, '.venv/bin/python')
+  if (sdk.surSdk()) return null   // the GPU is not local
+  if (!fs.existsSync(py)) return { echec: `LatentSync absent (${LATENTSYNC_DIR})` }
+  const out = path.join(os.tmpdir(), `latentsync_${job.id}.mp4`)
+  const t = Date.now()
+  try {
+    await comfy.freeMemory().catch(() => { /* non-fatal */ })
+    await executer(py, ['-m', 'scripts.inference',
+      '--unet_config_path', 'configs/unet/stage2_512.yaml', '--inference_ckpt_path', 'checkpoints/latentsync_unet.pt',
+      '--inference_steps', '20', '--guidance_scale', '1.5', '--enable_deepcache',
+      '--video_path', file, '--audio_path', path.join(CONFIG.comfyInput, job.paroleAudio), '--video_out_path', out],
+    { cwd: LATENTSYNC_DIR, timeout: 30 * 60_000, maxBuffer: 1 << 26,
+      env: { ...process.env, TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL: '1', MIOPEN_FIND_MODE: 'FAST' } })
+    if (!fs.existsSync(out)) throw new Error('LatentSync sans sortie vidéo')
+    fs.copyFileSync(out, file)
+    return `lèvres : LatentSync 1.6 (512 px, 20 pas) en ${Math.round((Date.now() - t) / 1000)} s`
+  } catch (e) {
+    const msg = String(e.stderr || e.message || e).trim().split('\n').pop()
+    console.warn(`[latentsync] ${path.basename(file)} livré sans passe lèvres — ${msg}`)
+    return { echec: msg }
+  } finally {
+    fs.rmSync(out, { force: true })
+  }
+}
+
 /* ---------- conforming the delivered file ----------
    Two corrections in one ffmpeg pass, so the file is re-encoded once:
 
@@ -4889,6 +4919,12 @@ async function harvestJob(job, promptId, history, extras = {}) {
         if (applyMatte) {
           const dg = matteVideo(full)
           if (dg) console.log(`[job ${job.id}] ${dg}`)
+        }
+        // InfiniteTalk draws the mouth at 1/8 resolution: LatentSync redraws it on a 512 px face crop
+        if (job.op === 'parole' && job.videoEngine === 'infinitetalk') {
+          const ls = await levres(full, job)
+          if (ls?.echec) skipped.push(`lèvres (LatentSync) NON appliqué, rendu InfiniteTalk livré — ${ls.echec}`)
+          else if (ls) { console.log(`[job ${job.id}] ${ls}`); applied.push(ls) }
         }
         // "Face tracking" dance: the camera stays locked on the face (tracked crop)
         if (job.danseSuivi === true) {
