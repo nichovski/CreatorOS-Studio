@@ -1845,7 +1845,7 @@ export function grapheParole(job, w, h, k = 1) {
   if (k > 1) g.prec = { class_type: 'VHS_LoadImagesPath', inputs: { directory: paroleDossier(job) } }
   g.it = { class_type: 'WanInfiniteTalkToVideo', inputs: {
     mode: 'single_speaker', model: ['lx', 0], model_patch: ['patch', 0], positive: ['pos', 0], negative: ['neg', 0], vae: ['vae', 0],
-    width: w, height: h, length: PAROLE_BLOC, audio_encoder_output_1: ['aout', 0], motion_frame_count: PAROLE_RECOUVRE, audio_scale: 1.5,
+    width: w, height: h, length: PAROLE_BLOC, audio_encoder_output_1: ['aout', 0], motion_frame_count: PAROLE_RECOUVRE, audio_scale: 1,
     clip_vision_output: ['cve', 0], start_image: ['img', 0], ...(k > 1 ? { previous_frames: ['prec', 0] } : {}) } }
   g.sch = { class_type: 'BasicScheduler', inputs: { model: ['it', 0], scheduler: 'normal', steps: 6, denoise: 1 } }
   g.gd = { class_type: 'CFGGuider', inputs: { model: ['it', 0], positive: ['it', 1], negative: ['it', 2], cfg: 1 } }
