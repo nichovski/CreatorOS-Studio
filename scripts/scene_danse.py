@@ -17,6 +17,14 @@ import sys
 import bpy
 from mathutils import Vector
 
+
+def courbes(action):
+    """F-curves of an action: Blender 5 keeps them in the slot's channelbag (action.fcurves is gone)."""
+    if hasattr(action, 'fcurves'):
+        return action.fcurves
+    from bpy_extras import anim_utils
+    return anim_utils.action_get_channelbag_for_slot(action, action.slots[0]).fcurves
+
 argv = sys.argv[sys.argv.index('--') + 1:]
 fbx, sortie = argv[0], argv[1]
 secondes = float(argv[2]) if len(argv) > 2 else 5.0
@@ -70,7 +78,7 @@ if tours > 1:
     for k in range(tours):
         arm.location = (base.x + pas[0] * k, base.y + pas[1] * k, base.z)
         arm.keyframe_insert('location', frame=debut + longueur * k)
-    for fc in arm.animation_data.action.fcurves:
+    for fc in courbes(arm.animation_data.action):
         for kp in fc.keyframe_points:
             kp.interpolation = 'CONSTANT'
 scene.frame_start = depart
@@ -450,6 +458,8 @@ if paysage:
     for o in scene.objects:
         if o.type == 'MESH' and (o in corps or o.name.startswith(('cheveux', 'chaussure'))):
             o.hide_render = True
+if hasattr(scene.render.image_settings, 'media_type'):  # Blender 5: video is a media type
+    scene.render.image_settings.media_type = 'VIDEO'
 scene.render.image_settings.file_format = 'FFMPEG'
 scene.render.ffmpeg.format = 'MPEG4'
 scene.render.ffmpeg.codec = 'H264'
@@ -468,6 +478,8 @@ monde.color = (0, 0, 0)
 sh.light = 'FLAT'
 sh.show_shadows = False
 sh.show_cavity = False
+if hasattr(scene.render.image_settings, 'media_type'):
+    scene.render.image_settings.media_type = 'IMAGE'
 scene.render.image_settings.file_format = 'PNG'
 scene.render.filepath = sortie.rsplit('.', 1)[0] + '_masque.png'
 bpy.ops.render.render(write_still=True)

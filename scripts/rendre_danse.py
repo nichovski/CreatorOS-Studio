@@ -12,6 +12,14 @@ import sys
 import bpy
 from mathutils import Vector
 
+
+def courbes(action):
+    """F-curves of an action: Blender 5 keeps them in the slot's channelbag (action.fcurves is gone)."""
+    if hasattr(action, 'fcurves'):
+        return action.fcurves
+    from bpy_extras import anim_utils
+    return anim_utils.action_get_channelbag_for_slot(action, action.slots[0]).fcurves
+
 argv = sys.argv[sys.argv.index('--') + 1:]
 fbx, sortie = argv[0], argv[1]
 secondes_max = float(argv[2]) if len(argv) > 2 else 12.0
@@ -32,12 +40,12 @@ if tours > 1:
     # otherwise the dancer jumps back at the start of each loop
     arm.animation_data.action = None
     piste = arm.animation_data.nla_tracks.new()
-    bassin = [c for c in action.fcurves if c.data_path.endswith('Hips"].location')]
+    bassin = [c for c in courbes(action) if c.data_path.endswith('Hips"].location')]
     ecart = {c.array_index: c.evaluate(fin) - c.evaluate(debut) for c in bassin}
     for k in range(tours):
         a = action.copy() if k else action
         if k:
-            for c in a.fcurves:
+            for c in courbes(a):
                 if c.data_path.endswith('Hips"].location'):
                     for pt in c.keyframe_points:
                         pt.co.y += ecart[c.array_index] * k
@@ -93,6 +101,8 @@ sh.show_shadows = True
 sh.show_cavity = True
 scene.display.shadow_focus = 0.4
 scene.render.resolution_x, scene.render.resolution_y = 720, 1280
+if hasattr(scene.render.image_settings, 'media_type'):  # Blender 5: video is a media type
+    scene.render.image_settings.media_type = 'VIDEO'
 scene.render.image_settings.file_format = 'FFMPEG'
 scene.render.ffmpeg.format = 'MPEG4'
 scene.render.ffmpeg.codec = 'H264'
