@@ -2312,7 +2312,7 @@ export function enqueueDetour({ source, cible, alpha, parentAssetId, personaId }
 const SEEDVR_COTE = 1080
 /** Path of a SeedVR2 source: a studio media file, or "input:<name>" for a clip uploaded by the owner. */
 const sourceSeedvr = source => source.startsWith('input:') ? path.join(CONFIG.comfyInput, source.slice(6)) : path.join(CONFIG.mediaDir, source)
-export function enqueueSeedvr({ source, parentAssetId, personaId, origineUri }) {
+export function enqueueSeedvr({ source, parentAssetId, personaId, origineUri, grain = false }) {
   if (!source || /[\\/]/.test(source) || source.replace(/^input:/, '').startsWith('.')) throw new Error('fichier invalide')
   const src = sourceSeedvr(source), duree = videoDurationOf(src), d = videoSize(src)
   if (!duree) throw new Error('vidéo illisible')
@@ -2322,7 +2322,7 @@ export function enqueueSeedvr({ source, parentAssetId, personaId, origineUri }) 
   const row = {
     id, createdAt: Date.now(), status: 'queued', personaId: personaId ?? persona().id, register: 'sfw',
     mode: 'video', purpose: 'creative', recipeId: 'seedvr@v1', workflowFile: null,
-    seed: 42, op: 'seedvr', videoEngine: 'seedvr2', reshootSource: source, origineUri: origineValide(origineUri),
+    seed: 42, op: 'seedvr', videoEngine: 'seedvr2', reshootSource: source, origineUri: origineValide(origineUri), grain,
     parentAssetId: parentAssetId ?? null, userPrompt: null, userDirectives: null, composedPositive: `SeedVR2 ${SEEDVR_COTE}p de ${source}`, composedNegative: null,
     selections: null, loras: [], videoLoras: [], estimatedMs: Math.round(Math.min(d.width, d.height) < 360 ? 60_000 + duree * 60_000 : 60_000 + duree * 30_000),
   }
@@ -3970,6 +3970,21 @@ function conformVideo(file, targetSeconds, targetFps) {
   }
 }
 
+/* Film grain on luma only, after SeedVR2 on talking clips: reads as a real camera. Audio kept. Non-fatal. */
+function grainVideo(file) {
+  const tmp = file.replace(/(\.\w+)$/, '.grain$1')
+  try {
+    execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', file, '-vf', 'noise=c0s=7:c0f=t+u',
+      '-c:v', 'libx264', '-crf', '16', '-pix_fmt', 'yuv420p', '-c:a', 'copy', tmp], { stdio: ['ignore', 'ignore', 'pipe'] })
+    fs.renameSync(tmp, file)
+    return 'grain film léger (luma)'
+  } catch (e) {
+    fs.rmSync(tmp, { force: true })
+    console.warn(`[grain] ${path.basename(file)} livré sans grain — ${e.message || e}`)
+    return null
+  }
+}
+
 /* MATTE pass: de-gloss (highlight compression via `curves`) + micro grain.
    Distilled models (MiniMax H3, WanAnimate) output glossy/plastic skin; this
    pass mattes it without darkening the image or touching identity. AUDIO KEPT:
@@ -4926,6 +4941,10 @@ async function harvestJob(job, promptId, history, extras = {}) {
           if (ls?.echec) skipped.push(`lèvres (LatentSync) NON appliqué, rendu InfiniteTalk livré — ${ls.echec}`)
           else if (ls) { console.log(`[job ${job.id}] ${ls}`); applied.push(ls) }
         }
+        if (job.op === 'seedvr' && job.grain) {
+          const gr = grainVideo(full)
+          if (gr) applied.push(gr)
+        }
         // "Face tracking" dance: the camera stays locked on the face (tracked crop)
         if (job.danseSuivi === true) {
           const sv = suiviVisage(full)
@@ -4981,6 +5000,13 @@ async function harvestJob(job, promptId, history, extras = {}) {
 
 
   if (job.mixSuite?.length && deliveredFirst) lancerMixSuivant(job, deliveredFirst)
+
+  // Talking avatar: the 480p face is waxy (LatentSync smooths it); SeedVR2 7B + grain rebuilds skin texture.
+  // Queued as an HD child so the 480p take arrives first (~4.5 min of GPU per second of clip).
+  if (job.op === 'parole' && job.videoEngine === 'infinitetalk' && deliveredFirst && !sdk.surSdk()) {
+    try { enqueueSeedvr({ source: deliveredFirst.filename, parentAssetId: `a-${job.id}-0`, personaId: job.personaId, grain: true }) }
+    catch (e) { console.warn(`[job ${job.id}] HD peau NON lancée — ${e.message || e}`) }
+  }
 
   /* Video extension, full shot: source + continuation concatenated into one
      file, delivered as the job's SECOND asset (id `a-<job>-full`). A concat
