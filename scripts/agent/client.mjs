@@ -81,7 +81,7 @@ export function client({ url = process.env.STUDIO_URL || 'http://127.0.0.1:8787'
   }
 
   /** A video from a library image (its asset id) and a motion. */
-  async function video({ image, geste, moteur = 'ltx_hq', secondes, son = true, persona, graine, profil }) {
+  async function video({ image, geste, moteur = 'wan', secondes, son = true, persona, graine, profil }) {
     if (!image) throw new Error('missing start image (the id of a library item)')
     if (!String(geste ?? '').trim()) throw new Error('describe the motion')
     const { filename } = await api(`/api/assets/${encodeURIComponent(image)}/to-input`, { method: 'POST', body: {} })

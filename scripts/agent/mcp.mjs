@@ -29,7 +29,7 @@ const OUTILS = [
     inputSchema: { type: 'object', properties: {
       image: { type: 'string', description: 'Library id of the start image (from generate_photo or list_library).' },
       motion: { type: 'string', description: 'One continuous action and camera move, e.g. "she turns a page, slow push-in".' },
-      engine: { type: 'string', enum: ['ltx_hq', 'wan'], default: 'ltx_hq' },
+      engine: { type: 'string', enum: ['ltx_hq', 'wan'], default: 'wan', description: 'wan keeps the face true to the photo (slow, ~90 min for 5 s); ltx_hq is faster but widens faces, use it for drafts.' },
       seconds: { type: 'number', description: 'Clip length; the engine clamps it.' },
       audio: { type: 'boolean', default: true }, wait: { type: 'boolean', default: false },
     }, required: ['image', 'motion'] },
